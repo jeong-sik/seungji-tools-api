@@ -4,11 +4,16 @@ ElevenLabs Conversational AI의 Server Tools (Webhook)로 사용됨.
 Neo4j, Qdrant에서 정보를 조회해서 승지에게 컨텍스트 제공.
 """
 
+import logging
 import os
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
 from fastapi import FastAPI, HTTPException
+
+# Configure logging
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from neo4j import GraphDatabase
@@ -35,6 +40,7 @@ def get_neo4j_driver():
     uri = os.getenv("NEO4J_URI") or os.getenv("RAILWAY_NEO4J_URL")
     password = os.getenv("NEO4J_PASSWORD")
     if not uri or not password:
+        logger.warning("Neo4j credentials missing: URI=%s, PASSWORD=%s", bool(uri), bool(password))
         return None
     return GraphDatabase.driver(uri, auth=("neo4j", password))
 
@@ -44,6 +50,7 @@ def get_qdrant_client():
     url = os.getenv("QDRANT_URL")
     api_key = os.getenv("QDRANT_API_KEY")
     if not url:
+        logger.warning("Qdrant URL missing")
         return None
     return QdrantClient(url=url, api_key=api_key)
 
@@ -95,7 +102,8 @@ def search_knowledge(query: str, limit: int = 5) -> str:
 
             return "\n".join(response_parts)
     except Exception as e:
-        return f"검색 중 오류: {str(e)}"
+        logger.exception("search_knowledge failed for query=%s", query)
+        raise  # Re-raise to let webhook handler catch and return proper HTTP error
     finally:
         driver.close()
 
@@ -128,7 +136,8 @@ def get_recent_sessions(hours: int = 24) -> str:
 
             return "\n".join(response_parts)
     except Exception as e:
-        return f"세션 조회 오류: {str(e)}"
+        logger.exception("get_recent_sessions failed for hours=%d", hours)
+        raise
     finally:
         driver.close()
 
@@ -188,7 +197,8 @@ def search_documents(query: str, collection: str = "wiki", limit: int = 3) -> st
 
         return "\n".join(response_parts)
     except Exception as e:
-        return f"문서 검색 오류: {str(e)}"
+        logger.exception("search_documents failed for query=%s, collection=%s", query, collection)
+        raise
 
 
 def get_jira_status() -> str:
@@ -218,7 +228,8 @@ def get_jira_status() -> str:
 
             return "\n".join(response_parts)
     except Exception as e:
-        return f"JIRA 조회 오류: {str(e)}"
+        logger.exception("get_jira_status failed")
+        raise
     finally:
         driver.close()
 
@@ -256,13 +267,16 @@ async def handle_tool(request: ToolRequest) -> ToolResponse:
     parameters = request.parameters
 
     if tool_name not in TOOLS:
-        return ToolResponse(result=f"모르는 tool이야: {tool_name}")
+        logger.warning("Unknown tool requested: %s", tool_name)
+        raise HTTPException(status_code=400, detail=f"모르는 tool이야: {tool_name}")
 
     try:
         result = TOOLS[tool_name](parameters)
+        logger.info("Tool %s executed successfully", tool_name)
         return ToolResponse(result=result)
     except Exception as e:
-        return ToolResponse(result=f"tool 실행 오류: {str(e)}")
+        logger.exception("Tool %s execution failed", tool_name)
+        raise HTTPException(status_code=500, detail=f"tool 실행 오류: {str(e)}")
 
 
 @app.get("/tools")
